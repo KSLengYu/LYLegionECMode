@@ -1,6 +1,8 @@
-# LegionECMode.kext
+# LYLegionECMode
 
 [中文](README.zh-CN.md)
+
+Renamed from `LegionECMode-kext`; the kext is still `LegionECMode.kext`.
 
 IOKit kext for Lenovo Legion Hackintosh machines that switches EC power modes through `_SB.GZFD.WMAA` and writes per-mode PL1, PL2, and Tau to `MCHBAR + 0x59A0`. No Lilu dependency.
 
@@ -89,7 +91,7 @@ cd LegionECMode
 - Power tables and `WMAA` / `WMAE` / `SEN1` layouts differ across Legion models; verify your DSDT and `LENOVO_CAPABILITY_DATA_01` first.
 - If firmware sets bit 63 on `MCHBAR + 0x59A0`, `pl` disables itself and status reports `locked`.
 - Does not control dGPU TGP or Dynamic Boost (no `nvpcf.sys` on macOS).
-- **2.0.3** `relay` mode requires a root daemon such as `xegfx-displayd` from [KSLengYu/LegionHybrid](https://github.com/KSLengYu/LegionHybrid) unless `debug.legioncpu.epp` adds `CTLFLAG_KERN`.
+- **2.0.3** `relay` mode requires a root daemon such as `xegfx-displayd` from [KSLengYu/LYLegionHybrid](https://github.com/KSLengYu/LYLegionHybrid) unless `debug.legioncpu.epp` adds `CTLFLAG_KERN`.
 
 ## License
 

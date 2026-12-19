@@ -1,6 +1,8 @@
-# LegionECMode.kext
+# LYLegionECMode
 
 [English](README.md)
+
+原仓库名 `LegionECMode-kext`；内核扩展文件名仍为 `LegionECMode.kext`。
 
 给 Lenovo Legion（拯救者）macOS 用的 IOKit 内核扩展，通过 `_SB.GZFD.WMAA` 切换 EC 电源模式，并接管 `MCHBAR + 0x59A0` 写入分档 PL1 / PL2 / Tau。不依赖 Lilu。
 
@@ -89,7 +91,7 @@ cd LegionECMode
 - 不同拯救者型号的功耗表及 `WMAA` / `WMAE` / `SEN1` 定义可能不同，迁移前先核对本机 DSDT 和 `LENOVO_CAPABILITY_DATA_01`。
 - 固件若置位 `MCHBAR + 0x59A0` bit 63，`pl` 会自动关闭并显示 `locked`。
 - 不控制独显 TGP 或 Dynamic Boost（macOS 无 `nvpcf.sys`）。
-- `debug.legioncpu.epp` 未带 `CTLFLAG_KERN` 时，EPP 同步依赖 [KSLengYu/LegionHybrid](https://github.com/KSLengYu/LegionHybrid) 的 `xegfx-displayd` 中继。
+- `debug.legioncpu.epp` 未带 `CTLFLAG_KERN` 时，EPP 同步依赖 [KSLengYu/LYLegionHybrid](https://github.com/KSLengYu/LYLegionHybrid) 的 `xegfx-displayd` 中继。
 
 ## 许可证
 
