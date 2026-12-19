@@ -1,99 +1,97 @@
 # LegionECMode.kext
 
-[中文](#中文) | [English](#english)
+[中文](README.zh-CN.md)
 
----
+IOKit kext for Lenovo Legion Hackintosh machines that switches EC power modes through `_SB.GZFD.WMAA` and writes per-mode PL1, PL2, and Tau to `MCHBAR + 0x59A0`. No Lilu dependency.
 
-## 中文
+## Profiles
 
-给 Lenovo Legion（拯救者）macOS 用的 IOKit 驱动，在内核里直接调用 ACPI 的 `_SB.GZFD.WMAA` 读写 EC 功耗模式，不需要用户态 `sudo`。
+Values in **2.0.3** come from a Legion 5 Pro 2025 (Core Ultra 7 255HX + RTX 5070) via Windows WMI `LENOVO_CAPABILITY_DATA_01` and BIOS `SSD1` `GDDV` Block #2 `APAT`:
 
-目前在 **Lenovo Legion 5 Pro 2025（Core Ultra 7 255HX）+ macOS 26.7.2** 上测试通过。配套的 OpenCore EFI 配置在另一个仓库：[KSLengYu/Legion5Pro-2025-Hackintosh](https://github.com/KSLengYu/Legion5Pro-2025-Hackintosh)。
+| Mode | `debug.legionec.mode` | AC PL1 / PL2 | Battery PL1 / PL2 | Tau | AC / Battery EPP |
+| --- | --- | --- | --- | --- | --- |
+| Quiet | `1` | 55 W / 65 W | 35 W / 60 W | 56 s | 153 / 184 |
+| Balanced | `2` | 70 W / 125 W | 45 W / 65 W | 56 s | 64 / 128 |
+| Performance | `3` | 120 W / 185 W | 45 W / 65 W | 56 s | 32 / 84 |
+| Extreme | `224` (`0xE0`) | 130 W / 190 W | 45 W / 65 W | 56 s | 0 / 128 |
+| Custom | `255` (`0xFF`) | 70 W / 125 W default | 45 W / 65 W | 56 s | 32 / 128 |
 
-### 实现方式
+Targets are clamped to `MSR 0x610` before writing, and lock bit 63 on `MCHBAR + 0x59A0` is never set.
 
-驱动加载后查找 `IOACPIPlane:/_SB/GZFD`，并注册一个普通用户可读写（`CTLFLAG_ANYBODY`）的 sysctl 节点 `debug.legionec.mode`：
+## Measured numbers
 
-- 读取：调用 `_SB.GZFD.WMAA(0, 0x2D, 0)`，返回当前 EC 模式（`1` 安静 / `2` 均衡 / `3` 狂暴 / `0xFF` 自定义）。
-- 写入：仅放行 `1` / `2` / `3`，调用 `_SB.GZFD.WMAA(0, 0x2C, mode)`，由 EC 同步切换功耗墙、风扇策略和电源键灯色。
+Tested on macOS 26.7.3 (`25G342`) with a 20-thread 4 KB L1D + AVX2 FMA workload sampled by `powermetrics --samplers cpu_power`:
 
-### 安装与使用
+- Quiet (`1`): 65.00 W / 3165 MHz (`CPU LIMIT PL2_PL3`). Over 90 s sustained load it stayed at 64-65 W, 3130-3182 MHz, and 66 to 77 C (with Tau 56 s EWMA from 16 W idle, crossing 55 W occurs around 89 s).
+- Balanced (`2`): 125.00 W / 3939 MHz (`CPU LIMIT PL2_PL3`, 95-98 C).
+- Performance (`3`): 171.71 W / 4459 MHz (102-104 C, `CPU LIMIT THERMAL`, no `PL1` or `PL2_PL3` flag).
+- Extreme (`224`): 174.09 W / 4198 MHz (103-104 C, `CPU LIMIT THERMAL`).
+- `SEN1` idle read 42-46 C via `_SB.IETM.SEN1._TMP`.
+- EPP relay with **xegfx-displayd**: Quiet 153, Balanced 64, Performance 32, Extreme 0; manual override to 100 stayed untouched until the next mode switch (`WTLLegionCpuPower` `passes 11 -> 18`, `miss 0`).
 
-把 `LegionECMode/prebuilt/LegionECMode.kext`（或自己编译出来的 kext）放到 `EFI/OC/Kexts/`，在 `config.plist -> Kernel -> Add` 里启用后重启。
+## Behavior
 
-进系统后可以直接通过 `sysctl` 读写，不用加 `sudo`：
+- A 1 s timer tracks package temperature/power and guards. It performs one initial `WMAA(0x2D)` / `WMAA(0x3E)` read at ~3 s uptime and waits until 35 s uptime before starting the 2 s `Fn+Q`, AC/DC, and `SEN1` poll so dGPU bring-up is undisturbed. The background timer never calls `WMAA(0x2C)`.
+- Leaving Custom (`255`) for any mode other than Balanced (`2`) bounces through Balanced (`2`) with a 20 ms delay, clearing `CTMB` so the DSDT `WMAA(0x2C)` sequence does not leave the power LED stuck on purple.
+- Package heat guard (`guard=1`): after 60 s at >=100 C, caps PL down by 10 W (floor 20 W); after 30 s below 90 C, raises it by 5 W.
+- Skin guard (`skin_guard=1`): reads `_SB.IETM.SEN1._TMP`. After 10 s at >=50 C in Quiet or >=45 C in Balanced, caps PL down by 5 W (floor 20 W); after 20 s at least 3 C below the threshold, raises it by 5 W.
+- EPP sync (`epp=1`): never writes `MSR 0x774`. After 35 s uptime, on mode or AC changes, or on S3 wake, calls `sysctlbyname` on `debug.legioncpu.epp` outside `gLock`. When `debug.legioncpu.epp` lacks `CTLFLAG_KERN`, it updates read-only `debug.legionec.target_epp` and `debug.legionec.epp_seq` (`relay <val>` in status) for userspace forwarding by **xegfx-displayd**.
+- On S3 wake (`kIOMessageSystemHasPoweredOn`), re-polls mode/AC state and refreshes `MCHBAR + 0x59A0`.
+- If another driver keeps reverting `MCHBAR + 0x59A0` to `MSR 0x610`, status appends `CONFLICT(add -legioncpunopl)`.
+
+## sysctl and boot-args
+
+| OID | Access | Description |
+| --- | --- | --- |
+| `debug.legionec.mode` | RW (`CTLFLAG_ANYBODY`) | `1` Quiet, `2` Balanced, `3` Performance, `224` Extreme, `255` Custom |
+| `debug.legionec.pl` | RW (root) | `1` manage `MCHBAR + 0x59A0`, `0` restore boot value |
+| `debug.legionec.guard` | RW (root) | `1` enable 100 C package guard, `0` disable |
+| `debug.legionec.skin_guard` | RW (root) | `1` enable `SEN1` skin guard, `0` disable |
+| `debug.legionec.epp` | RW (root) | `1` enable per-mode EPP sync, `0` disable |
+| `debug.legionec.target_epp` | Read-only | Target HWP EPP for current mode (`-1` inactive) |
+| `debug.legionec.epp_seq` | Read-only | Counter incremented on each EPP sync request |
+| `debug.legionec.custom_pl` | RW (root) | `"PL1,PL2"` watts (PL1 50..135, PL2 60..195, PL2 >= PL1) |
+| `debug.legionec.status` | Read-only | Mode, AC/DC, target/active W, guards, `SEN1`, EPP state, temp/W, MCHBAR, rewrites, wakes |
 
 ```bash
-# 查看当前模式
-sysctl debug.legionec.mode
-
-# 切换模式（1=安静, 2=均衡, 3=狂暴）
+sysctl debug.legionec.status
 sysctl -w debug.legionec.mode=1
 sysctl -w debug.legionec.mode=2
 sysctl -w debug.legionec.mode=3
+sysctl -w debug.legionec.mode=224
+sudo sysctl -w debug.legionec.custom_pl=80,135
+sysctl -w debug.legionec.mode=255
 ```
 
-前提是机器 DSDT 里有 `_SB.GZFD.WMAA` 且支持 `0x2C` / `0x2D` 参数，其他联想机型使用前建议先核对自己的 DSDT。
+Boot-args: `-legionecoff` disables the kext; `-legionecnopl`, `-legionecnoguard`, `-legionecnoskin`, and `-legionecnoepp` turn off individual features.
 
-### 编译
+When running alongside `WTLLegionCpuPower`, add `-legioncpunopl` to OpenCore `boot-args` and leave `debug.legioncpu.fan=0`.
 
-装好 Xcode 或 Command Line Tools 后直接运行构建脚本：
+## Build and install
+
+Copy `LegionECMode/prebuilt/LegionECMode.kext` to `EFI/OC/Kexts/`, enable it under `config.plist -> Kernel -> Add`, and reboot. Matching EFI: [KSLengYu/Legion5Pro-2025-Hackintosh](https://github.com/KSLengYu/Legion5Pro-2025-Hackintosh).
 
 ```bash
 cd LegionECMode
 ./build.sh
 ```
 
-源码在 `LegionECMode/LegionECMode.cpp`，编译脚本在 `LegionECMode/build.sh`。也可以直接去 [Releases](https://github.com/KSLengYu/LegionECMode-kext/releases) 下载打包好的 `LegionECMode-v1.0.zip`。
+## Changelog
 
-### License
+- **2.0.3**: added read-only `target_epp` / `epp_seq` and `relay <val>` status for **xegfx-displayd** forwarding when `debug.legioncpu.epp` lacks `CTLFLAG_KERN` (live test: 153/64/32/0, manual 100 kept, `passes 11 -> 18`, `miss 0`).
+- **2.0.2**: added `_SB.IETM.SEN1._TMP` skin guard (Quiet 50 C, Balanced 45 C) and lowered both guard floors to 20 W; added `debug.legionec.epp` sync outside `gLock`.
+- **2.0.1**: delayed 2 s background `Fn+Q` / AC poll until 35 s uptime, added Balanced `2` bounce (20 ms) when exiting Custom `255`, tightened `custom_pl` to 50..135 / 60..195.
+- **2.0.0**: added `MCHBAR + 0x59A0` PL1/PL2/Tau=56 s per-mode limits, Extreme (`224`) and Custom (`255`) WMAE sync, 100 C guard, S3 wake refresh, and `CONFLICT` detection.
+- **1.0.0**: initial `_SB.GZFD.WMAA` mode switching (`1` / `2` / `3`).
 
-MIT
+## Limitations
 
----
+- Power tables and `WMAA` / `WMAE` / `SEN1` layouts differ across Legion models; verify your DSDT and `LENOVO_CAPABILITY_DATA_01` first.
+- If firmware sets bit 63 on `MCHBAR + 0x59A0`, `pl` disables itself and status reports `locked`.
+- Does not control dGPU TGP or Dynamic Boost (no `nvpcf.sys` on macOS).
+- **2.0.3** `relay` mode requires a root daemon such as `xegfx-displayd` from [KSLengYu/LegionHybrid](https://github.com/KSLengYu/LegionHybrid) unless `debug.legioncpu.epp` adds `CTLFLAG_KERN`.
+- In-flight `LegionECMode` logs were verified with `xegfx-displayd` on `2.0.2` fallback; `2.0.3` `target_epp`/`epp_seq` takes effect after the next reboot.
 
-## English
-
-An IOKit kext for Lenovo Legion Hackintosh builds that reads and switches EC thermal/power modes via ACPI (`_SB.GZFD.WMAA`) in kernel space, without requiring `sudo` in userspace.
-
-Tested on a **Lenovo Legion 5 Pro (2025, Core Ultra 7 255HX) running macOS 26.7.2**. The OpenCore EFI for this machine is in [KSLengYu/Legion5Pro-2025-Hackintosh](https://github.com/KSLengYu/Legion5Pro-2025-Hackintosh).
-
-### How it works
-
-On start, the kext looks up `IOACPIPlane:/_SB/GZFD` and registers `debug.legionec.mode` with `CTLFLAG_ANYBODY`:
-
-- Read: calls `_SB.GZFD.WMAA(0, 0x2D, 0)` and returns the current EC mode (`1` = Quiet, `2` = Balanced, `3` = Performance, `0xFF` = Custom).
-- Write: accepts only `1`, `2`, or `3` and calls `_SB.GZFD.WMAA(0, 0x2C, mode)`. The EC updates the power limits, fan curve, and power LED color accordingly.
-
-### Install & usage
-
-Copy `LegionECMode/prebuilt/LegionECMode.kext` (or a self-built kext) to `EFI/OC/Kexts/`, enable it under `config.plist -> Kernel -> Add`, and reboot.
-
-Once booted, query or switch modes directly without `sudo`:
-
-```bash
-# Read current mode
-sysctl debug.legionec.mode
-
-# Switch mode (1=Quiet, 2=Balanced, 3=Performance)
-sysctl -w debug.legionec.mode=1
-sysctl -w debug.legionec.mode=2
-sysctl -w debug.legionec.mode=3
-```
-
-Requires `_SB.GZFD.WMAA` with `0x2C` / `0x2D` support in your machine's DSDT. Check your DSDT before using on other Legion models.
-
-### Build from source
-
-With Xcode or Apple Command Line Tools installed:
-
-```bash
-cd LegionECMode
-./build.sh
-```
-
-Source is in `LegionECMode/LegionECMode.cpp` and build script in `LegionECMode/build.sh`. Prebuilt `LegionECMode-v1.0.zip` is also available in [Releases](https://github.com/KSLengYu/LegionECMode-kext/releases).
-
-### License
+## License
 
 MIT

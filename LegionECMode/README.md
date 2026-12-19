@@ -1,23 +1,25 @@
 # LegionECMode.kext
 
-适用于 Lenovo Legion（DSDT 中包含 `_SB.GZFD.WMAA` 接口）的轻量级 macOS 内核扩展，在内核态读写主板 EC 散热/功耗模式（安静 / 均衡 / 狂暴），免去用户态 `sudo` 权限与密码弹窗。
+完整说明与实测数据见 [../README.zh-CN.md](../README.zh-CN.md)。
 
-## 工作原理
+适用于包含 `_SB.GZFD.WMAA` 与 `WMAE` 的 Lenovo Legion macOS 驱动，按档位控制 EC 模式、`MCHBAR + 0x59A0`（PL1 / PL2 / Tau = 56 s）、`SEN1` 机身温控与 EPP 同步（不依赖 Lilu）。
 
-- 启动时通过 `IORegistryEntry::fromPath("IOACPIPlane:/_SB/GZFD")` 绑定主板 ACPI WMI 设备。
-- 注册 sysctl OID `debug.legionec.mode`（开启 `CTLFLAG_ANYBODY | CTLFLAG_RW` 并仅放行 `1`/`2`/`3` 白名单值）：
-  - 读取：调用 `_SB.GZFD.WMAA(0, 0x2D, 0)` 返回当前模式（`1` = 安静、`2` = 均衡、`3` = 狂暴、`0xFF` = 自定义）。
-  - 写入：调用 `_SB.GZFD.WMAA(0, 0x2C, mode)` 切换模式，EC 会同步更新风扇策略、功耗墙和电源指示灯颜色。
+**2.0.3** 默认表（Legion 5 Pro 2025，255HX + RTX 5070）：
 
-## 编译与安装
+- 安静（`1`）：插电 55 W / 65 W，电池 35 W / 60 W，EPP 153 / 184
+- 均衡（`2`）：插电 70 W / 125 W，电池 45 W / 65 W，EPP 64 / 128
+- 狂暴（`3`）：插电 120 W / 185 W，电池 45 W / 65 W，EPP 32 / 84
+- 超能（`224`）：插电 130 W / 190 W，电池 45 W / 65 W，EPP 0 / 128
+- 自定义（`255`）：默认 70 W / 125 W（`custom_pl` 范围 50..135 / 60..195），EPP 32 / 128
+
+与 `WTLLegionCpuPower` 共存时，在 `boot-args` 加 `-legioncpunopl` 并保持 `debug.legioncpu.fan=0`。
+
+启动参数：`-legionecoff`、`-legionecnopl`、`-legionecnoguard`、`-legionecnoskin`、`-legionecnoepp`。
 
 ```bash
 ./build.sh
-```
-
-将生成的 `build/LegionECMode.kext`（或 `prebuilt/LegionECMode.kext`）放入 `EFI/OC/Kexts/`，并在 OpenCore `config.plist -> Kernel -> Add` 中启用，重启后可用终端验证：
-
-```bash
-sysctl debug.legionec.mode
-sysctl -w debug.legionec.mode=2
+sysctl debug.legionec.status
+sysctl -w debug.legionec.mode=1
+sudo sysctl -w debug.legionec.custom_pl=80,135
+sysctl -w debug.legionec.mode=255
 ```
