@@ -27,7 +27,7 @@ macOS 26.7.3（`25G342`），20 线程 4 KB L1D + AVX2 FMA 压测，`powermetric
 - 狂暴（`3`）：171.71 W / 4459 MHz（102-104 C，`CPU LIMIT THERMAL`，未触发 `PL1`/`PL2_PL3`）。
 - 超能（`224`）：174.09 W / 4198 MHz（103-104 C，`CPU LIMIT THERMAL`）。
 - `_SB.IETM.SEN1._TMP` 待机读数：42-46 C。
-- 配合 **xegfx-displayd** 的 EPP 中继：安静 153、均衡 64、狂暴 32、超能 0；手动改 `debug.legioncpu.epp=100` 保持 3 s 未被回盖，再次切档后恢复同步（`WTLLegionCpuPower` `passes 11 -> 18`、`miss 0`）。
+- 配合 **xegfx-displayd** 的 EPP 中继：安静 153、均衡 64、狂暴 32、超能 0；手动改 `debug.legioncpu.epp=100` 保持 3 s 未被回盖，再次切档后恢复同步（`WTLLegionCpuPower` `passes 11 -> 18`、`miss 0`）。**2.0.3** 重启后实测接管正常（`target_epp=153`、`epp_seq=1`、`epp 1 (relay 153)`、`wakes 1`）。
 
 ## 行为说明
 
@@ -90,7 +90,6 @@ cd LegionECMode
 - 固件若置位 `MCHBAR + 0x59A0` bit 63，`pl` 会自动关闭并显示 `locked`。
 - 不控制独显 TGP 或 Dynamic Boost（macOS 无 `nvpcf.sys`）。
 - `debug.legioncpu.epp` 未带 `CTLFLAG_KERN` 时，EPP 同步依赖 [KSLengYu/LegionHybrid](https://github.com/KSLengYu/LegionHybrid) 的 `xegfx-displayd` 中继。
-- 上述实机 EPP 中继已在 `2.0.2` 兼容解析路径测通；**2.0.3** 的 `target_epp`/`epp_seq` 节点将在下次重启后接管。
 
 ## 许可证
 

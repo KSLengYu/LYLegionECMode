@@ -27,7 +27,7 @@ Tested on macOS 26.7.3 (`25G342`) with a 20-thread 4 KB L1D + AVX2 FMA workload 
 - Performance (`3`): 171.71 W / 4459 MHz (102-104 C, `CPU LIMIT THERMAL`, no `PL1` or `PL2_PL3` flag).
 - Extreme (`224`): 174.09 W / 4198 MHz (103-104 C, `CPU LIMIT THERMAL`).
 - `SEN1` idle read 42-46 C via `_SB.IETM.SEN1._TMP`.
-- EPP relay with **xegfx-displayd**: Quiet 153, Balanced 64, Performance 32, Extreme 0; manual override to 100 stayed untouched until the next mode switch (`WTLLegionCpuPower` `passes 11 -> 18`, `miss 0`).
+- EPP relay with **xegfx-displayd**: Quiet 153, Balanced 64, Performance 32, Extreme 0; manual override to 100 stayed untouched until the next mode switch (`WTLLegionCpuPower` `passes 11 -> 18`, `miss 0`). Verified post-reboot on **2.0.3** (`target_epp=153`, `epp_seq=1`, `epp 1 (relay 153)`, `wakes 1`).
 
 ## Behavior
 
@@ -90,7 +90,6 @@ cd LegionECMode
 - If firmware sets bit 63 on `MCHBAR + 0x59A0`, `pl` disables itself and status reports `locked`.
 - Does not control dGPU TGP or Dynamic Boost (no `nvpcf.sys` on macOS).
 - **2.0.3** `relay` mode requires a root daemon such as `xegfx-displayd` from [KSLengYu/LegionHybrid](https://github.com/KSLengYu/LegionHybrid) unless `debug.legioncpu.epp` adds `CTLFLAG_KERN`.
-- In-flight `LegionECMode` logs were verified with `xegfx-displayd` on `2.0.2` fallback; `2.0.3` `target_epp`/`epp_seq` takes effect after the next reboot.
 
 ## License
 
