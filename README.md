@@ -65,7 +65,7 @@ sysctl -w debug.legionec.mode=255
 
 Boot-args: `-legionecoff` disables the kext; `-legionecnopl`, `-legionecnoguard`, `-legionecnoskin`, and `-legionecnoepp` turn off individual features.
 
-When running alongside `WTLLegionCpuPower`, add `-legioncpunopl` to OpenCore `boot-args` and leave `debug.legioncpu.fan=0`.
+When running alongside `watchthelight`'s [WTLLegionCpuPower](https://github.com/watchthelight-labs/WTLLegionCpuPower), add `-legioncpunopl` to OpenCore `boot-args` and leave `debug.legioncpu.fan=0`.
 
 ## Build and install
 
@@ -93,4 +93,4 @@ cd LegionECMode
 
 ## License
 
-MIT
+[MIT License](LICENSE), Copyright (c) 2026 KSLengYu.

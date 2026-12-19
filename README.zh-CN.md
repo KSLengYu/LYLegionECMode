@@ -65,7 +65,7 @@ sysctl -w debug.legionec.mode=255
 
 启动参数：`-legionecoff` 禁用整个驱动；`-legionecnopl`、`-legionecnoguard`、`-legionecnoskin`、`-legionecnoepp` 分别关闭对应功能。
 
-与 `WTLLegionCpuPower` 共存时，OpenCore `boot-args` 加 `-legioncpunopl`，并保持 `debug.legioncpu.fan=0`。
+与 `watchthelight` 的 [WTLLegionCpuPower](https://github.com/watchthelight-labs/WTLLegionCpuPower) 共存时，OpenCore `boot-args` 加 `-legioncpunopl`，并保持 `debug.legioncpu.fan=0`。
 
 ## 安装与编译
 
@@ -93,4 +93,4 @@ cd LegionECMode
 
 ## 许可证
 
-MIT
+[MIT License](LICENSE)，Copyright (c) 2026 KSLengYu。
