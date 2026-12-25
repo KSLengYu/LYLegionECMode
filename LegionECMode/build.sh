@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (c) 2026 KSLengYu
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 
 SDK=$(xcrun --show-sdk-path --sdk macosx)

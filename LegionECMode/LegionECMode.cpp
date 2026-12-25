@@ -1,3 +1,6 @@
+// Copyright (c) 2026 KSLengYu
+// SPDX-License-Identifier: MIT
+
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <IOKit/IOMessage.h>
