@@ -38,6 +38,10 @@ constexpr int kModeCustom = 0xFF;
 
 constexpr uint64_t kTau56s = 0x6FULL;
 
+constexpr uint32_t kWmaeFan1Rpm = 0x04030001u;
+constexpr uint32_t kWmaeFan2Rpm = 0x04030002u;
+constexpr uint32_t kMaxValidFanRpm = 15000u;
+
 IOLock *gLock = nullptr;
 IOACPIPlatformDevice *gGzfd = nullptr;
 IOACPIPlatformDevice *gSen1 = nullptr;
@@ -75,6 +79,9 @@ int gHotSeconds = 0;
 int gCoolSeconds = 0;
 int gSkinGuard = 1;
 int gSen1C = -1;
+int gFanPoll = 1;
+int gFan1Rpm = -1;
+int gFan2Rpm = -1;
 int gSkinCapW = 0;
 int gSkinHotSeconds = 0;
 int gSkinCoolSeconds = 0;
@@ -169,9 +176,18 @@ bool callGzfd(const char *methodName, uint32_t methodId, const void *buf, uint32
         if (ret == kIOReturnSuccess) {
             ok = true;
             if (outNum) {
-                OSNumber *num = OSDynamicCast(OSNumber, result);
-                if (num) {
+                if (OSNumber *num = OSDynamicCast(OSNumber, result)) {
                     *outNum = num->unsigned32BitValue();
+                } else if (OSData *data = OSDynamicCast(OSData, result)) {
+                    if (data->getLength() >= sizeof(uint32_t)) {
+                        const uint8_t *b = static_cast<const uint8_t *>(data->getBytesNoCopy());
+                        *outNum = static_cast<uint32_t>(b[0]) |
+                                  (static_cast<uint32_t>(b[1]) << 8) |
+                                  (static_cast<uint32_t>(b[2]) << 16) |
+                                  (static_cast<uint32_t>(b[3]) << 24);
+                    } else {
+                        ok = false;
+                    }
                 } else {
                     ok = false;
                 }
@@ -195,6 +211,12 @@ bool callWmaa(uint32_t methodId, uint32_t argVal, uint32_t *outNum) {
 bool callWmaeSet(uint32_t featureId, uint32_t value) {
     uint32_t args[2] = {featureId, value};
     return callGzfd("WMAE", 0x12, args, sizeof(args), nullptr);
+}
+
+// Caller must hold gLock.
+bool callWmaeGet(uint32_t featureId, uint32_t *outNum) {
+    uint32_t args[2] = {featureId, 0};
+    return callGzfd("WMAE", 0x11, args, sizeof(args), outNum);
 }
 
 // Caller must hold gLock.
@@ -230,13 +252,13 @@ int readSen1TempC() {
     return tempC;
 }
 
-void skinPolicyForMode(int mode, int *outThreshC, int *outFloorW) {
+void skinPolicyForMode(int mode, bool ac, int *outThreshC, int *outFloorW) {
     if (mode == kModeQuiet) {
-        *outThreshC = 50;
-        *outFloorW = 20;
+        *outThreshC = 52;
+        *outFloorW = ac ? 35 : 25;
     } else if (mode == kModeBalanced) {
-        *outThreshC = 45;
-        *outFloorW = 20;
+        *outThreshC = 55;
+        *outFloorW = ac ? 45 : 30;
     } else {
         *outThreshC = 0;
         *outFloorW = 0;
@@ -377,14 +399,17 @@ void updateStatusLocked() {
     else if (gEppState == 2 && gLastSyncedEpp >= 0) snprintf(eppBuf, sizeof(eppBuf), "1 (relay %d)", gLastSyncedEpp);
     else if (gEppState < 0) snprintf(eppBuf, sizeof(eppBuf), "1 (n/a)");
     else snprintf(eppBuf, sizeof(eppBuf), "1 (wait)");
+    char fanBuf[32];
+    if (gFan1Rpm >= 0 || gFan2Rpm >= 0) snprintf(fanBuf, sizeof(fanBuf), "%d/%d rpm", gFan1Rpm, gFan2Rpm);
+    else snprintf(fanBuf, sizeof(fanBuf), "n/a");
     snprintf(gStatus, sizeof(gStatus),
              "mode 0x%x (%s), ac %d, pl %d, target %d/%d W, active %d/%d W, tau 56 s, hw_max %d/%d W, "
-             "guard %d (cap %d W), skin %d (sen1 %s, cap %d W), epp %s, pkg %d C %d W, mchbar %s%s, rewrites %u, wakes %u",
+             "guard %d (cap %d W), skin %d (sen1 %s, cap %d W), epp %s, pkg %d C %d W, mchbar %s%s, rewrites %u, wakes %u, fan %s",
              gModeVal, modeName(gModeVal), gAcOnline, gPlApplied,
              gTargetPl1W, gTargetPl2W, gActivePl1W, gActivePl2W,
              gHwMaxPl1W, gHwMaxPl2W, gGuard, gGuardCapW,
              gSkinGuard, sen1Buf, gSkinCapW, eppBuf,
-             gPkgTempC, gPkgW, mchState, conflictTag, gMchRewrites, gWakeCount);
+             gPkgTempC, gPkgW, mchState, conflictTag, gMchRewrites, gWakeCount, fanBuf);
 }
 
 // Caller must hold gLock.
@@ -429,7 +454,7 @@ void applyPowerLimitLocked() {
     }
     if (gSkinCapW > 0) {
         act1 = minInt(act1, gSkinCapW);
-        act2 = minInt(act2, gSkinCapW);
+        act2 = minInt(act2, gSkinCapW + 15);
         if (act2 < act1) act2 = act1;
     }
     gActivePl1W = act1;
@@ -496,6 +521,16 @@ void tick(thread_call_param_t, thread_call_param_t) {
                     gAcOnline = (acVal != 0) ? 1 : 0;
                 }
                 gSen1C = readSen1TempC();
+                if (gFanPoll) {
+                    uint32_t rpm = 0;
+                    if (callWmaeGet(kWmaeFan1Rpm, &rpm) && rpm <= kMaxValidFanRpm) {
+                        gFan1Rpm = static_cast<int>(rpm);
+                    }
+                    rpm = 0;
+                    if (callWmaeGet(kWmaeFan2Rpm, &rpm) && rpm <= kMaxValidFanRpm) {
+                        gFan2Rpm = static_cast<int>(rpm);
+                    }
+                }
             }
             gTickCount++;
 
@@ -552,7 +587,7 @@ void tick(thread_call_param_t, thread_call_param_t) {
             }
 
             int skinThresh = 0, skinFloor = 0;
-            skinPolicyForMode(gModeVal, &skinThresh, &skinFloor);
+            skinPolicyForMode(gModeVal, gAcOnline != 0, &skinThresh, &skinFloor);
             if (!gPl || !gSkinGuard || gMchLocked || gSen1C < 0 || skinThresh <= 0) {
                 gSkinCapW = 0;
                 gSkinHotSeconds = 0;
@@ -790,7 +825,7 @@ SYSCTL_PROC(_debug_legionec, OID_AUTO, guard,
 SYSCTL_PROC(_debug_legionec, OID_AUTO, skin_guard,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
             &gSkinGuard, 0, sysctlBoolHandler, "I",
-            "1=PSVT SEN1 skin-temp PL cap (Quiet 50 C / Balanced 45 C), 0=disabled");
+            "1=SEN1 skin-temp PL cap (Quiet 52 C / Balanced 55 C), 0=disabled");
 SYSCTL_PROC(_debug_legionec, OID_AUTO, epp,
             CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
             &gEppSync, 0, sysctlBoolHandler, "I",
@@ -801,6 +836,12 @@ SYSCTL_INT(_debug_legionec, OID_AUTO, target_epp,
 SYSCTL_INT(_debug_legionec, OID_AUTO, epp_seq,
            CTLFLAG_RD | CTLFLAG_LOCKED,
            &gEppSeq, 0, "Monotonic counter incremented on EPP sync requests");
+SYSCTL_INT(_debug_legionec, OID_AUTO, fan1_rpm,
+           CTLFLAG_RD | CTLFLAG_LOCKED,
+           &gFan1Rpm, 0, "CPU fan (Fan 1) speed in RPM (-1=unavailable)");
+SYSCTL_INT(_debug_legionec, OID_AUTO, fan2_rpm,
+           CTLFLAG_RD | CTLFLAG_LOCKED,
+           &gFan2Rpm, 0, "GPU fan (Fan 2) speed in RPM (-1=unavailable)");
 SYSCTL_PROC(_debug_legionec, OID_AUTO, custom_pl,
             CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
             nullptr, 0, sysctlCustomPlHandler, "A",
@@ -841,12 +882,17 @@ bool LegionECMode::start(IOService *provider) {
     if (PE_parse_boot_argn("-legionecnoskin", &flag, sizeof(flag))) {
         gSkinGuard = 0;
     }
+    if (PE_parse_boot_argn("-legionecnofan", &flag, sizeof(flag))) {
+        gFanPoll = 0;
+    }
 
     __atomic_store_n(&gStopping, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&gWakePending, 0u, __ATOMIC_RELEASE);
     gBootPolled = false;
     gPollNow = 0;
     gSen1C = -1;
+    gFan1Rpm = -1;
+    gFan2Rpm = -1;
     gSkinCapW = 0;
     gSkinHotSeconds = 0;
     gSkinCoolSeconds = 0;
@@ -871,6 +917,8 @@ bool LegionECMode::start(IOService *provider) {
     sysctl_register_oid(&sysctl__debug_legionec_epp);
     sysctl_register_oid(&sysctl__debug_legionec_target_epp);
     sysctl_register_oid(&sysctl__debug_legionec_epp_seq);
+    sysctl_register_oid(&sysctl__debug_legionec_fan1_rpm);
+    sysctl_register_oid(&sysctl__debug_legionec_fan2_rpm);
     sysctl_register_oid(&sysctl__debug_legionec_custom_pl);
     sysctl_register_oid(&sysctl__debug_legionec_status);
 
@@ -883,8 +931,8 @@ bool LegionECMode::start(IOService *provider) {
     }
 
     registerService();
-    IOLog("LegionECMode: v2.0.3 started (pl=%d, guard=%d, skin=%d, epp=%d)\n",
-          gPl, gGuard, gSkinGuard, gEppSync);
+    IOLog("LegionECMode: v2.0.5 started (pl=%d, guard=%d, skin=%d, epp=%d, fan=%d)\n",
+          gPl, gGuard, gSkinGuard, gEppSync, gFanPoll);
     return true;
 }
 
@@ -912,6 +960,8 @@ void LegionECMode::stop(IOService *provider) {
 
     sysctl_unregister_oid(&sysctl__debug_legionec_status);
     sysctl_unregister_oid(&sysctl__debug_legionec_custom_pl);
+    sysctl_unregister_oid(&sysctl__debug_legionec_fan2_rpm);
+    sysctl_unregister_oid(&sysctl__debug_legionec_fan1_rpm);
     sysctl_unregister_oid(&sysctl__debug_legionec_epp_seq);
     sysctl_unregister_oid(&sysctl__debug_legionec_target_epp);
     sysctl_unregister_oid(&sysctl__debug_legionec_epp);
@@ -954,5 +1004,5 @@ kern_return_t _stop(kmod_info_t *ki, void *data);
 kern_return_t (*_realmain)(kmod_info_t *ki, void *data) = nullptr;
 kern_return_t (*_antimain)(kmod_info_t *ki, void *data) = nullptr;
 __attribute__((visibility("default")))
-KMOD_EXPLICIT_DECL(org.kslengyu.LegionECMode, "2.0.3", _start, _stop)
+KMOD_EXPLICIT_DECL(org.kslengyu.LegionECMode, "2.0.5", _start, _stop)
 }

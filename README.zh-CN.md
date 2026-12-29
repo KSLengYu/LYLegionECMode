@@ -8,7 +8,7 @@
 
 ## 档位表
 
-**2.0.3** 的默认参数来自 Legion 5 Pro 2025（Core Ultra 7 255HX + RTX 5070）Windows WMI `LENOVO_CAPABILITY_DATA_01` 与 BIOS `SSD1` `GDDV` Block #2 `APAT`：
+**2.0.5** 的默认参数来自 Legion 5 Pro 2025（Core Ultra 7 255HX + RTX 5070）Windows WMI `LENOVO_CAPABILITY_DATA_01` 与 BIOS `SSD1` `GDDV` Block #2 `APAT`：
 
 | 档位 | `debug.legionec.mode` | 插电 PL1 / PL2 | 电池 PL1 / PL2 | Tau | 插电 / 电池 EPP |
 | --- | --- | --- | --- | --- | --- |
@@ -30,13 +30,14 @@ macOS 26.7.3（`25G342`），20 线程 4 KB L1D + AVX2 FMA 压测，`powermetric
 - 超能（`224`）：174.09 W / 4198 MHz（103-104 C，`CPU LIMIT THERMAL`）。
 - `_SB.IETM.SEN1._TMP` 待机读数：42-46 C。
 - 配合 **xegfx-displayd** 的 EPP 中继：安静 153、均衡 64、狂暴 32、超能 0；手动改 `debug.legioncpu.epp=100` 保持 3 s 未被回盖，再次切档后恢复同步（`WTLLegionCpuPower` `passes 11 -> 18`、`miss 0`）。**2.0.3** 重启后实测接管正常（`target_epp=153`、`epp_seq=1`、`epp 1 (relay 153)`、`wakes 1`）。
+- **2.0.5** 双风扇转速：均衡档（`mode 0x2`）实测 `debug.legionec.fan1_rpm=2100`、`debug.legionec.fan2_rpm=2100`（status 末尾 `fan 2100/2100 rpm`，`mchbar mapped`、`rewrites 1`）。
 
 ## 行为说明
 
-- 后台 1 s 定时器刷新温度/功耗和热守护。开机约 3 s 读一次 `WMAA(0x2D)` 与 `WMAA(0x3E)` 初始化功耗墙，等到 uptime 满 35 s 才开始每 2 s 轮询 `Fn+Q`、插电状态和 `SEN1`，避开独显启动期。后台线程不调用 `WMAA(0x2C)`。
+- 后台 1 s 定时器刷新温度/功耗和热守护。开机约 3 s 读一次 `WMAA(0x2D)` 与 `WMAA(0x3E)` 初始化功耗墙，等到 uptime 满 35 s 才开始每 2 s 轮询 `Fn+Q`、插电状态、`SEN1` 与只读双风扇 `WMAE(0x11)` 转速，避开独显启动期。后台线程不调用 `WMAA(0x2C)`。
 - 从自定义（`255`）切往非均衡档时，先经均衡档（`2`）中转并等 20 ms，清掉 `CTMB`，规避 DSDT `WMAA(0x2C)` 时序导致电源键灯停在紫色。
 - 封装过热守护（`guard=1`）：>=100 C 持续 60 s 每次降 10 W（最低 20 W）；<90 C 持续 30 s 每次回升 5 W。
-- `SEN1` 机身温控（`skin_guard=1`）：安静 >=50 C、均衡 >=45 C 持续 10 s 每次降 5 W（最低 20 W）；低于阈值 3 C 持续 20 s 每次回升 5 W。
+- `SEN1` 机身温控（`skin_guard=1`）：安静 >=52 C（下限插电 35 W / 电池 25 W）、均衡 >=55 C（下限插电 45 W / 电池 30 W）持续 10 s 每次降 PL1 5 W（PL2 保持 `cap + 15 W`）；低于阈值 3 C 持续 20 s 每次回升 5 W。
 - HWP EPP 联动（`epp=1`）：不直接写 `MSR 0x774`。开机 35 s 后、切档、插拔电源或 S3 唤醒时，在释放 `gLock` 后通过 `sysctlbyname` 写入 `debug.legioncpu.epp`；若目标节点没带 `CTLFLAG_KERN`，则更新只读 `debug.legionec.target_epp` 和 `debug.legionec.epp_seq`（status 显示 `relay <val>`），由 **xegfx-displayd** 代写。
 - S3 唤醒（`kIOMessageSystemHasPoweredOn`）后立即重读模式/电源状态并重刷 `MCHBAR + 0x59A0`。
 - 若检测到 `MCHBAR + 0x59A0` 被持续改回 `MSR 0x610`，status 会附加 `CONFLICT(add -legioncpunopl)`。
@@ -52,8 +53,10 @@ macOS 26.7.3（`25G342`），20 线程 4 KB L1D + AVX2 FMA 压测，`powermetric
 | `debug.legionec.epp` | root 可读写 | `1` 开启分档 EPP 同步，`0` 关闭 |
 | `debug.legionec.target_epp` | 只读 | 当前档位目标 EPP（`-1` 未激活） |
 | `debug.legionec.epp_seq` | 只读 | 每次请求 EPP 同步递增的序号 |
+| `debug.legionec.fan1_rpm` | 只读 | CPU 风扇（Fan 1）转速，单位 RPM（`-1` 不可用） |
+| `debug.legionec.fan2_rpm` | 只读 | GPU 风扇（Fan 2）转速，单位 RPM（`-1` 不可用） |
 | `debug.legionec.custom_pl` | root 可读写 | `"PL1,PL2"`（瓦），PL1 50..135、PL2 60..195 且 PL2 >= PL1 |
-| `debug.legionec.status` | 只读 | 档位、AC/DC、目标/生效功耗、温控、EPP、温度/功耗、MCHBAR、重写和唤醒计数 |
+| `debug.legionec.status` | 只读 | 档位、AC/DC、目标/生效功耗、温控、EPP、温度/功耗、MCHBAR、重写、唤醒计数、双风扇转速 |
 
 ```bash
 sysctl debug.legionec.status
@@ -65,7 +68,7 @@ sudo sysctl -w debug.legionec.custom_pl=80,135
 sysctl -w debug.legionec.mode=255
 ```
 
-启动参数：`-legionecoff` 禁用整个驱动；`-legionecnopl`、`-legionecnoguard`、`-legionecnoskin`、`-legionecnoepp` 分别关闭对应功能。
+启动参数：`-legionecoff` 禁用整个驱动；`-legionecnopl`、`-legionecnoguard`、`-legionecnoskin`、`-legionecnoepp`、`-legionecnofan` 分别关闭对应功能。
 
 与 `watchthelight` 的 [WTLLegionCpuPower](https://github.com/watchthelight-labs/WTLLegionCpuPower) 共存时，OpenCore `boot-args` 加 `-legioncpunopl`，并保持 `debug.legioncpu.fan=0`。
 
@@ -80,6 +83,8 @@ cd LegionECMode
 
 ## 变更记录
 
+- **2.0.5**：新增只读 `_SB.GZFD.WMAE(0x11, 0x04030001 / 0x04030002)` 双风扇转速查询（兼容 4 字节 `OSData` 返回），暴露 `debug.legionec.fan1_rpm` / `fan2_rpm`、status 末尾 `fan <f1>/<f2> rpm` 与 `-legionecnofan` 参数（均衡档实测 2100 / 2100 rpm）。
+- **2.0.4**：调整 `SEN1` 机身温控阈值与下限（安静 >=52 C，插电 35 W / 电池 25 W；均衡 >=55 C，插电 45 W / 电池 30 W），机身限功时 PL2 保持 `cap + 15 W`。
 - **2.0.3**：新增只读 `target_epp` / `epp_seq` 和 `relay <val>` 状态，支持 `debug.legioncpu.epp` 无 `CTLFLAG_KERN` 时经 **xegfx-displayd** 代写（实测 153/64/32/0，手动 100 保留，`passes 11 -> 18`，`miss 0`）。
 - **2.0.2**：新增 `_SB.IETM.SEN1._TMP` 机身温控（安静 50 C / 均衡 45 C），封装与机身守护最低限统一放宽到 20 W；新增锁外 `debug.legioncpu.epp` 同步。
 - **2.0.1**：后台 2 s 轮询延后到开机 35 s 后；退出自定义 `255` 时经均衡 `2` 中转 20 ms；`custom_pl` 收紧到 50..135 / 60..195。
