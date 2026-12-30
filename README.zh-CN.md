@@ -34,11 +34,11 @@ macOS 26.7.3（`25G342`），20 线程 4 KB L1D + AVX2 FMA 压测，`powermetric
 
 ## 行为说明
 
-- 后台 1 s 定时器刷新温度/功耗和热守护。开机约 3 s 读一次 `WMAA(0x2D)` 与 `WMAA(0x3E)` 初始化功耗墙，等到 uptime 满 35 s 才开始每 2 s 轮询 `Fn+Q`、插电状态、`SEN1` 与只读双风扇 `WMAE(0x11)` 转速，避开独显启动期。后台线程不调用 `WMAA(0x2C)`。
+- 后台 1 s 定时器刷新温度/功耗和热守护。`start()` 后 3 s 执行一次初始轮询（读取 `WMAA(0x2D)`、`WMAA(0x3E)`、`SEN1` 及启用时的只读双风扇 `WMAE(0x11)` 转速），等到 uptime 满 35 s 才开始每 2 s 后台轮询，避开独显启动期。后台线程不调用 `WMAA(0x2C)`。
 - 从自定义（`255`）切往非均衡档时，先经均衡档（`2`）中转并等 20 ms，清掉 `CTMB`，规避 DSDT `WMAA(0x2C)` 时序导致电源键灯停在紫色。
-- 封装过热守护（`guard=1`）：>=100 C 持续 60 s 每次降 10 W（最低 20 W）；<90 C 持续 30 s 每次回升 5 W。
-- `SEN1` 机身温控（`skin_guard=1`）：安静 >=52 C（下限插电 35 W / 电池 25 W）、均衡 >=55 C（下限插电 45 W / 电池 30 W）持续 10 s 每次降 PL1 5 W（PL2 保持 `cap + 15 W`）；低于阈值 3 C 持续 20 s 每次回升 5 W。
-- HWP EPP 联动（`epp=1`）：不直接写 `MSR 0x774`。开机 35 s 后、切档、插拔电源或 S3 唤醒时，在释放 `gLock` 后通过 `sysctlbyname` 写入 `debug.legioncpu.epp`；若目标节点没带 `CTLFLAG_KERN`，则更新只读 `debug.legionec.target_epp` 和 `debug.legionec.epp_seq`（status 显示 `relay <val>`），由 **xegfx-displayd** 代写。
+- 封装过热守护（`guard=1`）：>=100 C 持续 60 s 每次降 10 W（最低 20 W）；<90 C 持续 30 s 每次回升 5 W，直到回到目标 PL2。
+- `SEN1` 机身温控（`skin_guard=1`）：uptime 满 35 s 后开始计数。安静 >=52 C（下限插电 35 W / 电池 25 W）、均衡 >=55 C（下限插电 45 W / 电池 30 W）持续 10 s 每次降 PL1 5 W（PL2 保持 `cap + 15 W`）；低于阈值 3 C 持续 20 s 每次回升 5 W。
+- HWP EPP 联动（`epp=1`）：不直接写 `MSR 0x774`。开机 35 s 后、切档、插拔电源或 S3 唤醒时，在释放 `gLock` 后通过 `sysctlbyname` 写入 `debug.legioncpu.epp`；返回非 0（如目标节点没带 `CTLFLAG_KERN`）时，更新只读 `debug.legionec.target_epp` 和 `debug.legionec.epp_seq`（status 显示 `relay <val>`）由 **xegfx-displayd** 代写；返回 `0` 时将 `target_epp` 复位为 `-1` 且不递增 `epp_seq`。
 - S3 唤醒（`kIOMessageSystemHasPoweredOn`）后立即重读模式/电源状态并重刷 `MCHBAR + 0x59A0`。
 - 若检测到 `MCHBAR + 0x59A0` 被持续改回 `MSR 0x610`，status 会附加 `CONFLICT(add -legioncpunopl)`。
 

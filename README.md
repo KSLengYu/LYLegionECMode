@@ -34,11 +34,11 @@ Tested on macOS 26.7.3 (`25G342`) with a 20-thread 4 KB L1D + AVX2 FMA workload 
 
 ## Behavior
 
-- A 1 s timer tracks package temperature/power and guards. It performs one initial `WMAA(0x2D)` / `WMAA(0x3E)` read at ~3 s uptime and waits until 35 s uptime before starting the 2 s `Fn+Q`, AC/DC, `SEN1`, and read-only `WMAE(0x11)` dual-fan RPM poll so dGPU bring-up is undisturbed. The background timer never calls `WMAA(0x2C)`.
+- A 1 s timer tracks package temperature/power and guards. It runs one initial poll (`WMAA(0x2D)`, `WMAA(0x3E)`, `SEN1`, and `WMAE(0x11)` dual-fan RPM when enabled) 3 s after `start()`, then starts the 2 s background poll once uptime reaches 35 s so dGPU bring-up is undisturbed. The background timer never calls `WMAA(0x2C)`.
 - Leaving Custom (`255`) for any mode other than Balanced (`2`) bounces through Balanced (`2`) with a 20 ms delay, clearing `CTMB` so the DSDT `WMAA(0x2C)` sequence does not leave the power LED stuck on purple.
-- Package heat guard (`guard=1`): after 60 s at >=100 C, caps PL down by 10 W (floor 20 W); after 30 s below 90 C, raises it by 5 W.
-- Skin guard (`skin_guard=1`): reads `_SB.IETM.SEN1._TMP`. After 10 s at >=52 C in Quiet (floor 35 W AC / 25 W battery) or >=55 C in Balanced (floor 45 W AC / 30 W battery), caps PL1 down by 5 W (PL2 stays at PL1 cap + 15 W); after 20 s at least 3 C below the threshold, raises it by 5 W.
-- EPP sync (`epp=1`): never writes `MSR 0x774`. After 35 s uptime, on mode or AC changes, or on S3 wake, calls `sysctlbyname` on `debug.legioncpu.epp` outside `gLock`. When `debug.legioncpu.epp` lacks `CTLFLAG_KERN`, it updates read-only `debug.legionec.target_epp` and `debug.legionec.epp_seq` (`relay <val>` in status) for userspace forwarding by **xegfx-displayd**.
+- Package heat guard (`guard=1`): after 60 s at >=100 C, caps PL down by 10 W (floor 20 W); after 30 s below 90 C, raises it by 5 W until reaching the target PL2.
+- Skin guard (`skin_guard=1`): reads `_SB.IETM.SEN1._TMP` and becomes active once uptime reaches 35 s. After 10 s at >=52 C in Quiet (floor 35 W AC / 25 W battery) or >=55 C in Balanced (floor 45 W AC / 30 W battery), caps PL1 down by 5 W (PL2 stays at PL1 cap + 15 W); after 20 s at least 3 C below the threshold, raises it by 5 W.
+- EPP sync (`epp=1`): never writes `MSR 0x774`. After 35 s uptime, on mode or AC changes, or on S3 wake, calls `sysctlbyname` on `debug.legioncpu.epp` outside `gLock`. If `sysctlbyname` returns non-zero (for example when `debug.legioncpu.epp` lacks `CTLFLAG_KERN`), it updates read-only `debug.legionec.target_epp` and `debug.legionec.epp_seq` (`relay <val>` in status) for userspace forwarding by **xegfx-displayd**; when `sysctlbyname` returns `0`, `target_epp` stays `-1` and `epp_seq` is not incremented.
 - On S3 wake (`kIOMessageSystemHasPoweredOn`), re-polls mode/AC state and refreshes `MCHBAR + 0x59A0`.
 - If another driver keeps reverting `MCHBAR + 0x59A0` to `MSR 0x610`, status appends `CONFLICT(add -legioncpunopl)`.
 
