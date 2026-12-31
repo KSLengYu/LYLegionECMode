@@ -108,6 +108,7 @@ uint32_t gTickCount = 0;
 
 volatile uint32_t gWakePending = 0;
 volatile uint32_t gStopping = 0;
+volatile uint32_t gTickActive = 0;
 uint32_t gEppGen = 0;
 uint64_t gLastModeWriteNs = 0;
 uint64_t gLastModeReadNs = 0;
@@ -538,7 +539,11 @@ IOReturn sleepWakeHandler(void *, void *, UInt32 messageType, IOService *, void 
 }
 
 void tick(thread_call_param_t, thread_call_param_t) {
-    if (__atomic_load_n(&gStopping, __ATOMIC_ACQUIRE) || !gLock) return;
+    __atomic_add_fetch(&gTickActive, 1u, __ATOMIC_ACQ_REL);
+    if (__atomic_load_n(&gStopping, __ATOMIC_ACQUIRE) || !gLock) {
+        __atomic_sub_fetch(&gTickActive, 1u, __ATOMIC_ACQ_REL);
+        return;
+    }
 
     int pushEpp = -1;
     int pushMode = 0;
@@ -729,6 +734,7 @@ void tick(thread_call_param_t, thread_call_param_t) {
         thread_call_enter_delayed(gTick, deadline);
     }
     IOLockUnlock(gLock);
+    __atomic_sub_fetch(&gTickActive, 1u, __ATOMIC_ACQ_REL);
 }
 
 uint64_t uptimeNsNow() {
@@ -1077,6 +1083,7 @@ bool LegionECMode::start(IOService *provider) {
     gRaplUnitBadLogged = false;
     strlcpy(gStatus, "starting", sizeof(gStatus));
     __atomic_store_n(&gStopping, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&gTickActive, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&gWakePending, 0u, __ATOMIC_RELEASE);
 
     int flag = 0;
@@ -1164,10 +1171,20 @@ void LegionECMode::stop(IOService *provider) {
         gTick = nullptr;
     }
 
+    bool tickDrained = true;
     if (tc) {
-        thread_call_cancel_wait(tc);
-        if (!thread_call_free(tc)) {
-            IOLog("LegionECMode: thread_call_free returned FALSE on stop\n");
+        thread_call_cancel(tc);
+        tickDrained = false;
+        for (int waitIter = 0; waitIter < 400; ++waitIter) {
+            thread_call_cancel(tc);
+            if (__atomic_load_n(&gTickActive, __ATOMIC_ACQUIRE) == 0 && thread_call_free(tc)) {
+                tickDrained = true;
+                break;
+            }
+            IOSleep(5);
+        }
+        if (!tickDrained) {
+            IOLog("LegionECMode: thread_call_free timed out on stop\n");
         }
     }
 
@@ -1198,8 +1215,10 @@ void LegionECMode::stop(IOService *provider) {
             gGzfd = nullptr;
         }
         IOLockUnlock(gLock);
-        IOLockFree(gLock);
-        gLock = nullptr;
+        if (tickDrained) {
+            IOLockFree(gLock);
+            gLock = nullptr;
+        }
     }
 
     super::stop(provider);
